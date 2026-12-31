@@ -41,43 +41,200 @@ const App = (() => {
 
   // ─── Router ────────────────────────────────────────────────
 
+  const THEME_KEY = 'n5vocab_theme';
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let themeTransition = null;
+
   function init() {
     initTheme();
+    initInteractionFeedback();
     if (typeof KanjiHelper !== 'undefined') KanjiHelper.init();
     window.addEventListener('hashchange', handleRoute);
     handleRoute();
     Storage.updateStreak();
   }
 
+  // ─── Theme ─────────────────────────────────────────────────
+
+  const isDarkTheme = () => document.documentElement.classList.contains('dark');
+
   function initTheme() {
+    // The inline script in index.html already set the class before first paint
+    applyTheme(isDarkTheme());
+
     const toggleBtn = document.getElementById('theme-toggle');
-    const savedTheme = localStorage.getItem('n5vocab_theme');
-    
-    let isDark = savedTheme === 'dark';
-    if (savedTheme === null) {
-      isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    }
-    
-    document.body.classList.toggle('dark', isDark);
-    updateToggleIcon(isDark);
-    
-    if (toggleBtn) {
-      toggleBtn.onclick = () => {
-        isDark = !document.body.classList.contains('dark');
-        document.body.classList.toggle('dark', isDark);
-        localStorage.setItem('n5vocab_theme', isDark ? 'dark' : 'light');
-        updateToggleIcon(isDark);
-      };
-    }
+    toggleBtn?.addEventListener('click', () => {
+      const isDark = !isDarkTheme();
+      localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light');
+      switchTheme(isDark, toggleBtn);
+    });
   }
 
-  function updateToggleIcon(isDark) {
+  function applyTheme(isDark) {
+    document.documentElement.classList.toggle('dark', isDark);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', isDark ? '#151917' : '#ede9e3');
+    const label = isDark ? 'Switch to light mode' : 'Switch to dark mode';
     const toggleBtn = document.getElementById('theme-toggle');
-    if (!toggleBtn) return;
-    const iconSpan = toggleBtn.querySelector('.theme-toggle-icon');
-    if (iconSpan) {
-      iconSpan.textContent = isDark ? '☀️' : '🌙';
+    toggleBtn?.setAttribute('aria-label', label);
+    toggleBtn?.setAttribute('title', label);
+    document.dispatchEvent(new CustomEvent('themechange', { detail: { isDark } }));
+  }
+
+  // Changes the theme with an ink blot that spreads from the toggle button
+  function switchTheme(isDark, originEl) {
+    const root = document.documentElement;
+    if (reducedMotion.matches) { applyTheme(isDark); return; }
+
+    if (!document.startViewTransition) {
+      root.classList.add('theme-fading');
+      applyTheme(isDark);
+      setTimeout(() => root.classList.remove('theme-fading'), 500);
+      return;
     }
+
+    themeTransition?.skipTransition();
+    root.classList.add('theme-switching');
+    const transition = document.startViewTransition(() => applyTheme(isDark));
+    themeTransition = transition;
+
+    transition.ready.then(() => {
+      const box = originEl.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      const farthestCorner = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+      const fullSize = farthestCorner / (1 - 0.17); // the blot's deepest dent still covers the corner
+      root.animate(
+        { clipPath: [inkBlot(x, y, 0), inkBlot(x, y, fullSize * 0.45, 0.9), inkBlot(x, y, fullSize, 1.8)] },
+        { duration: 620, easing: 'cubic-bezier(0.5, 0, 0.3, 1)', pseudoElement: '::view-transition-new(root)' }
+      );
+    }).catch(() => { /* skipped by a newer switch: the theme itself is already applied */ });
+
+    transition.finished.finally(() => {
+      if (themeTransition !== transition) return;
+      themeTransition = null;
+      root.classList.remove('theme-switching');
+    });
+  }
+
+  // A circle with an uneven edge. `drift` turns the bumps so the edge moves as it grows.
+  function inkBlot(x, y, radius, drift = 0) {
+    const points = [];
+    for (let i = 0; i < 90; i++) {
+      const angle = (i / 90) * Math.PI * 2;
+      const wobble = 0.09 * Math.sin(3 * angle + drift) + 0.05 * Math.sin(7 * angle - drift * 2) + 0.03 * Math.sin(12 * angle + drift * 3);
+      const r = radius * (1 + wobble);
+      points.push(`${(x + Math.cos(angle) * r).toFixed(1)}px ${(y + Math.sin(angle) * r).toFixed(1)}px`);
+    }
+    return `polygon(${points.join(', ')})`;
+  }
+
+  // ─── Interaction Feedback ──────────────────────────────────
+
+  const RIPPLE_TARGETS = '.btn, .filter-chip, .difficulty-chip, .session-btn, .direction-option, .grid-size-option, .quiz-option, .srs-btn, .mode-card, .category-card, .kanji-card, .instructions-toggle, .kanji-accordion-header';
+
+  function initInteractionFeedback() {
+    // Capture phase: the ripple starts before a view's own click handler runs
+    document.addEventListener('click', e => {
+      const target = e.target.closest?.(RIPPLE_TARGETS);
+      if (target) addRipple(target, e);
+    }, true);
+
+    // Cards built from <div role="button"> answer to Enter and Space like real buttons
+    document.addEventListener('keydown', e => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('[role="button"]')) {
+        e.preventDefault();
+        if (!e.repeat) e.target.click();
+      }
+    });
+  }
+
+  function addRipple(target, e) {
+    if (reducedMotion.matches) return;
+    const box = target.getBoundingClientRect();
+    // Keyboard clicks have no pointer position, so start from the centre
+    const fromPointer = e.clientX !== 0 || e.clientY !== 0;
+    const x = fromPointer ? e.clientX - box.left : box.width / 2;
+    const y = fromPointer ? e.clientY - box.top : box.height / 2;
+    const radius = Math.hypot(Math.max(x, box.width - x), Math.max(y, box.height - y));
+
+    const ripple = document.createElement('span');
+    ripple.className = 'ink-ripple';
+    ripple.setAttribute('aria-hidden', 'true');
+    ripple.style.width = ripple.style.height = `${radius * 2}px`;
+    ripple.style.left = `${x - radius}px`;
+    ripple.style.top = `${y - radius}px`;
+    ripple.addEventListener('animationend', () => ripple.remove());
+    target.append(ripple);
+  }
+
+  // Restarts a one-shot CSS animation class
+  function replay(el, className) {
+    if (!el) return;
+    el.classList.remove(className);
+    void el.offsetWidth;
+    el.classList.add(className);
+  }
+
+  function burstPetals(el, count = 12) {
+    if (!el || reducedMotion.matches) return;
+    const box = el.getBoundingClientRect();
+    const layer = document.createElement('div');
+    layer.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2 + Math.random() * 0.5;
+      const distance = 60 + Math.random() * 70;
+      const petal = document.createElement('span');
+      petal.className = 'petal';
+      petal.style.left = `${box.left + box.width / 2 - 6}px`;
+      petal.style.top = `${box.top + box.height / 2 - 6}px`;
+      petal.style.setProperty('--dx', `${Math.cos(angle) * distance}px`);
+      petal.style.setProperty('--dy', `${Math.sin(angle) * distance + 30}px`);
+      petal.style.setProperty('--spin', `${Math.random() * 540 - 270}deg`);
+      layer.append(petal);
+    }
+    document.body.append(layer);
+    setTimeout(() => layer.remove(), 1100);
+  }
+
+  function showToast(message, type = 'success') {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+    const toast = document.createElement('div');
+    toast.className = `toast ${type}`;
+    const icon = document.createElement('span');
+    icon.className = 'toast-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = type === 'success' ? '✓' : type === 'error' ? '✕' : 'ℹ';
+    const text = document.createElement('span');
+    text.className = 'toast-message';
+    text.textContent = message;
+    toast.append(icon, text);
+    container.replaceChildren(toast); // newest message wins, so toasts never pile up
+    setTimeout(() => toast.classList.add('leaving'), 2600);
+    setTimeout(() => toast.remove(), 2850);
+  }
+
+  // ─── View Timing ───────────────────────────────────────────
+
+  // Delayed steps ("next question") belong to the view that started them.
+  // handleRoute cancels them, so they can't draw over the page you moved to.
+  const pendingSteps = new Set();
+
+  function later(fn, ms) {
+    const id = setTimeout(() => { pendingSteps.delete(id); fn(); }, ms);
+    pendingSteps.add(id);
+    return id;
+  }
+
+  function cancelPendingSteps() {
+    pendingSteps.forEach(clearTimeout);
+    pendingSteps.clear();
+  }
+
+  // Plays the entrance animation and starts the new page or step from the top
+  function playEnter() {
+    replay(document.getElementById('app-content'), 'view-enter');
+    window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
   function handleRoute() {
@@ -94,19 +251,21 @@ const App = (() => {
       });
     }
 
+    cancelPendingSteps();
     if (currentCleanup) {
       currentCleanup();
       currentCleanup = null;
     }
 
+    const activeHref = '#/' + (path === 'kanji-writing' ? 'kanji' : path);
     document.querySelectorAll('.nav-link').forEach(link => {
-      link.classList.toggle('active', link.getAttribute('href') === '#/' + path);
+      const isActive = link.getAttribute('href') === activeHref;
+      link.classList.toggle('active', isActive);
+      if (isActive) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
     });
 
     const app = document.getElementById('app-content');
-    app.classList.remove('view-enter');
-    void app.offsetWidth;
-    app.classList.add('view-enter');
 
     // Track mode usage (not for dashboard/categories/kanji browse)
     if (['flashcards', 'quiz', 'typing', 'matching', 'srs', 'kanji-writing'].includes(path)) {
@@ -128,6 +287,7 @@ const App = (() => {
     }
 
     currentView = path;
+    playEnter();
   }
 
   function navigate(path) {
@@ -232,18 +392,27 @@ const App = (() => {
 
   // ─── Shared UI Components ──────────────────────────────────
 
+  // Line icon from the set in index.html. Kanji study uses its own character.
+  function icon(name) {
+    return name === 'kanji'
+      ? '<span class="icon-glyph" aria-hidden="true">漢</span>'
+      : `<svg class="icon" aria-hidden="true"><use href="#icon-${name}" /></svg>`;
+  }
+
   function renderInstructions(title, items, shortcuts) {
     return `
       <div class="instructions-panel">
-        <button class="instructions-toggle" onclick="this.classList.toggle('open'); this.nextElementSibling.classList.toggle('open');">
+        <button class="instructions-toggle" aria-expanded="false" onclick="const open = this.classList.toggle('open'); this.setAttribute('aria-expanded', open); this.nextElementSibling.classList.toggle('open', open);">
           <span>ℹ️ ${title}</span>
           <span class="instructions-toggle-icon">▼</span>
         </button>
         <div class="instructions-content">
-          <ul>
-            ${items.map(i => `<li>${i}</li>`).join('')}
-          </ul>
-          ${shortcuts ? `<p style="margin-top: 0.75rem; font-size: 0.8rem; opacity: 0.7;">⌨️ ${shortcuts}</p>` : ''}
+          <div class="instructions-body">
+            <ul>
+              ${items.map(i => `<li>${i}</li>`).join('')}
+            </ul>
+            ${shortcuts ? `<p class="instructions-shortcuts">⌨️ ${shortcuts}</p>` : ''}
+          </div>
         </div>
       </div>
     `;
@@ -255,7 +424,7 @@ const App = (() => {
         <div class="setup-section-title"><span class="setup-section-icon">🎯</span> Quiz Direction</div>
         <div class="direction-selector">
           ${DIRECTIONS.map(d => `
-            <button class="direction-option ${d.id === selected ? 'active' : ''}" data-direction="${d.id}" title="${d.desc}">
+            <button class="direction-option ${d.id === selected ? 'active' : ''}" aria-pressed="${d.id === selected}" data-direction="${d.id}" title="${d.desc}">
               <span class="direction-option-icon">${d.icon}</span>
               <span class="direction-option-label">${d.label}</span>
             </button>
@@ -272,7 +441,7 @@ const App = (() => {
         <div class="setup-section-title"><span class="setup-section-icon">📂</span> Category</div>
         <div class="category-filter">
           ${categories.map(cat => `
-            <button class="filter-chip ${cat === selectedCategory ? 'active' : ''}" data-category="${cat}">
+            <button class="filter-chip ${cat === selectedCategory ? 'active' : ''}" aria-pressed="${cat === selectedCategory}" data-category="${cat}">
               ${cat === 'all' ? '📚 All' : getCategoryIcon(cat) + ' ' + getCategoryDisplayName(cat)}
             </button>
           `).join('')}
@@ -287,7 +456,7 @@ const App = (() => {
         <div class="setup-section-title"><span class="setup-section-icon">📊</span> Difficulty</div>
         <div class="difficulty-filter">
           ${DIFFICULTY_LEVELS.map(d => `
-            <button class="difficulty-chip ${d.id === selected ? 'active' : ''}" data-level="${d.id}">${d.label}</button>
+            <button class="difficulty-chip ${d.id === selected ? 'active' : ''}" aria-pressed="${d.id === selected}" data-level="${d.id}">${d.label}</button>
           `).join('')}
         </div>
       </div>
@@ -301,9 +470,9 @@ const App = (() => {
         <div class="session-selector">
           <span class="session-label">Cards:</span>
           ${[10, 20, 50].map(n => `
-            <button class="session-btn ${n === current ? 'active' : ''}" data-count="${n}">${n}</button>
+            <button class="session-btn ${n === current ? 'active' : ''}" aria-pressed="${n === current}" data-count="${n}">${n}</button>
           `).join('')}
-          <button class="session-btn ${current === -1 ? 'active' : ''}" data-count="-1">All</button>
+          <button class="session-btn ${current === -1 ? 'active' : ''}" aria-pressed="${current === -1}" data-count="-1">All</button>
         </div>
       </div>
     `;
@@ -316,29 +485,63 @@ const App = (() => {
         <div class="session-selector">
           <span class="session-label">Per question:</span>
           ${[0, 10, 15, 30].map(n => `
-            <button class="session-btn timer-option ${n === current ? 'active' : ''}" data-timer="${n}">${n === 0 ? 'Off' : n + 's'}</button>
+            <button class="session-btn timer-option ${n === current ? 'active' : ''}" aria-pressed="${n === current}" data-timer="${n}">${n === 0 ? 'Off' : n + 's'}</button>
           `).join('')}
         </div>
       </div>
     `;
   }
 
-  function bindSetupListeners(container, state, renderSetup) {
-    container.querySelectorAll('.direction-option').forEach(btn => {
-      btn.addEventListener('click', () => { state.direction = btn.dataset.direction; renderSetup(); });
+  // Marks one option as selected in place. Rebuilding the page here would destroy
+  // the clicked button, along with its press animation and keyboard focus.
+  function bindOptions(container, selector, onSelect) {
+    const options = [...container.querySelectorAll(selector)];
+    options.forEach(option => {
+      option.addEventListener('click', () => {
+        options.forEach(o => {
+          o.classList.toggle('active', o === option);
+          o.setAttribute('aria-pressed', o === option);
+        });
+        replay(option, 'just-selected');
+        onSelect(option.dataset);
+      });
     });
-    container.querySelectorAll('.filter-chip').forEach(chip => {
-      chip.addEventListener('click', () => { state.category = chip.dataset.category; renderSetup(); });
-    });
-    container.querySelectorAll('.difficulty-chip').forEach(chip => {
-      chip.addEventListener('click', () => { state.difficulty = chip.dataset.level; renderSetup(); });
-    });
-    container.querySelectorAll('.session-btn:not(.timer-option)').forEach(btn => {
-      if (btn.dataset.count) btn.addEventListener('click', () => { state.sessionSize = parseInt(btn.dataset.count); renderSetup(); });
-    });
-    container.querySelectorAll('.timer-option').forEach(btn => {
-      btn.addEventListener('click', () => { state.timer = parseInt(btn.dataset.timer); renderSetup(); });
-    });
+  }
+
+  function bindSetupListeners(container, state) {
+    bindOptions(container, '[data-direction]', d => { state.direction = d.direction; });
+    bindOptions(container, '.filter-chip', d => { state.category = d.category; });
+    bindOptions(container, '.difficulty-chip', d => { state.difficulty = d.level; });
+    bindOptions(container, '[data-count]', d => { state.sessionSize = parseInt(d.count); });
+    bindOptions(container, '[data-timer]', d => { state.timer = parseInt(d.timer); });
+  }
+
+  function celebrateResults(container, pct) {
+    playEnter();
+    if (pct >= 80) later(() => burstPetals(container.querySelector('.results-pct'), 22), 350);
+  }
+
+  // Screen readers only get the side that is facing up, so the answer isn't read out early
+  function turnCard(card, isFlipped) {
+    card.classList.toggle('flipped', isFlipped);
+    card.querySelector('.flashcard-front').setAttribute('aria-hidden', isFlipped);
+    card.querySelector('.flashcard-back').setAttribute('aria-hidden', !isFlipped);
+  }
+
+  // Confirms a flashcard or SRS answer: stamps the card, lights the chosen button
+  // (also when answered from the keyboard), throws the card aside, then continues.
+  function throwCard({ button, stamp, stampClass, toLeft }, onDone) {
+    const stage = document.querySelector('.flashcard-stage');
+    if (stage) {
+      const mark = document.createElement('div');
+      mark.className = `card-stamp ${stampClass}`;
+      mark.textContent = stamp;
+      stage.append(mark);
+      stage.classList.add(toLeft ? 'fly-left' : 'fly-right');
+    }
+    document.querySelectorAll('.answer-actions button').forEach(b => { b.disabled = true; });
+    button?.classList.add('chosen');
+    later(onDone, 560);
   }
 
   // ═══════════════════════════════════════════════════════════
@@ -364,12 +567,12 @@ const App = (() => {
 
     // Sort modes by usage
     const modes = [
-      { id: 'flashcards', icon: '🃏', name: 'Flashcards', desc: 'Flip cards to reveal meanings' },
-      { id: 'quiz', icon: '📝', name: 'Multiple Choice', desc: 'Pick the correct answer' },
-      { id: 'typing', icon: '⌨️', name: 'Typing Practice', desc: 'Type the answer' },
-      { id: 'matching', icon: '🧩', name: 'Matching Game', desc: 'Match Japanese to English' },
-      { id: 'kanji', icon: '漢', name: 'Kanji Study', desc: 'Learn individual kanji' },
-      { id: 'srs', icon: '🧠', name: 'Spaced Repetition', desc: 'Smart review scheduling', badge: srsStats.dueCount > 0 ? srsStats.dueCount : null },
+      { id: 'flashcards', name: 'Flashcards', desc: 'Flip cards to reveal meanings' },
+      { id: 'quiz', name: 'Multiple Choice', desc: 'Pick the correct answer' },
+      { id: 'typing', name: 'Typing Practice', desc: 'Type the answer' },
+      { id: 'matching', name: 'Matching Game', desc: 'Match Japanese to English' },
+      { id: 'kanji', name: 'Kanji Study', desc: 'Learn individual kanji' },
+      { id: 'srs', name: 'Spaced Repetition', desc: 'Smart review scheduling', badge: srsStats.dueCount > 0 ? srsStats.dueCount : null },
     ];
     modes.sort((a, b) => (modeUsage[b.id] || 0) - (modeUsage[a.id] || 0));
 
@@ -415,8 +618,7 @@ const App = (() => {
 
         <!-- Tip Banner -->
         <div class="tip-banner">
-          <span class="tip-banner-icon">📌</span>
-          <span class="tip-banner-text">${tip}</span>
+          ${tip}
         </div>
 
         ${lastMode ? `
@@ -434,7 +636,7 @@ const App = (() => {
               <svg class="progress-ring" width="140" height="140" viewBox="0 0 140 140">
                 <circle class="progress-ring-bg" cx="70" cy="70" r="${radius}" />
                 <circle class="progress-ring-fill" cx="70" cy="70" r="${radius}"
-                  style="stroke-dasharray: ${circumference}; stroke-dashoffset: ${offset};" />
+                  style="--ring-length: ${circumference}; stroke-dasharray: ${circumference}; stroke-dashoffset: ${offset};" />
               </svg>
               <div class="progress-ring-text">
                 <span class="progress-ring-pct">${learnedPct}%</span>
@@ -485,13 +687,13 @@ const App = (() => {
         <div class="mode-grid">
           ${modes.map(m => `
             <a href="#/${m.id}" class="mode-card" id="mode-${m.id}">
-              <div class="mode-icon">${m.icon}</div>
+              <div class="mode-icon">${icon(m.id)}</div>
               <div class="mode-info"><h3>${m.name}</h3><p>${m.desc}</p></div>
               ${m.badge ? `<span class="mode-badge">${m.badge}</span>` : ''}
             </a>
           `).join('')}
           <a href="#/categories" class="mode-card" id="mode-categories">
-            <div class="mode-icon">📂</div>
+            <div class="mode-icon">${icon('categories')}</div>
             <div class="mode-info"><h3>Browse Words</h3><p>Explore by category</p></div>
           </a>
         </div>
@@ -531,7 +733,11 @@ const App = (() => {
     document.getElementById('reset-btn')?.addEventListener('click', () => {
       if (confirm('⚠️ Are you sure? This will erase ALL your progress, streaks, and study data. This cannot be undone.')) {
         Storage.resetAllData();
+        // The theme is stored under the same prefix, but it isn't study progress
+        localStorage.setItem(THEME_KEY, isDarkTheme() ? 'dark' : 'light');
         renderDashboard(container);
+        playEnter();
+        showToast('All progress has been reset');
       }
     });
   }
@@ -551,7 +757,7 @@ const App = (() => {
     container.innerHTML = `
       <div class="categories-view">
         <div class="view-header">
-          <h1>Browse Vocabulary</h1>
+          <h1>${icon('categories')} Browse Vocabulary</h1>
           <p class="view-subtitle">${N5_VOCABULARY.length} words across ${Object.keys(categories).length} categories</p>
         </div>
         <div class="search-bar-container">
@@ -562,9 +768,9 @@ const App = (() => {
             const cp = catProgress[cat] || { total: words.length, mastered: 0, reviewing: 0 };
             const pct = cp.total > 0 ? Math.round(((cp.mastered + cp.reviewing) / cp.total) * 100) : 0;
             return `
-              <div class="category-card" data-category="${cat}">
+              <div class="category-card" role="button" tabindex="0" data-category="${cat}">
                 <div class="category-card-header">
-                  <span class="category-icon" style="color: ${N5_CATEGORIES[cat]?.color || 'var(--accent-sakura)'}">${getCategoryIcon(cat)}</span>
+                  <span class="category-icon" style="--cat-color: ${N5_CATEGORIES[cat]?.color || 'var(--accent-sakura)'}">${getCategoryIcon(cat)}</span>
                   <div><h3>${getCategoryDisplayName(cat)}</h3><span class="category-count">${words.length} words</span></div>
                 </div>
                 <div class="progress-bar progress-bar-sm"><div class="progress-bar-fill" style="width: ${pct}%; --bar-color: ${N5_CATEGORIES[cat]?.color || 'var(--accent-sakura)'}"></div></div>
@@ -630,7 +836,7 @@ const App = (() => {
 
   function renderFlashcards(container) {
     let state = { category: 'all', sessionSize: 20, difficulty: 'all' };
-    let cards = [], currentIndex = 0, isFlipped = false, actionsShown = false, sessionCorrect = 0, sessionTotal = 0;
+    let cards = [], currentIndex = 0, isFlipped = false, actionsShown = false, locked = false, sessionCorrect = 0, sessionTotal = 0;
     let keyHandler = null;
 
     function startSession() {
@@ -640,12 +846,13 @@ const App = (() => {
       cards = shuffleArray(pool).slice(0, count);
       currentIndex = 0; isFlipped = false; actionsShown = false; sessionCorrect = 0; sessionTotal = 0;
       renderCard();
+      playEnter();
     }
 
     function renderSetup() {
       container.innerHTML = `
         <div class="study-setup">
-          <div class="view-header"><h1>🃏 Flashcards</h1><p class="view-subtitle">Flip cards to test your knowledge</p></div>
+          <div class="view-header"><h1>${icon('flashcards')} Flashcards</h1><p class="view-subtitle">Flip cards to test your knowledge</p></div>
           ${renderInstructions('How to Play', [
             'A Japanese word is shown on the front of the card',
             'Click or tap the card to flip it and reveal the English meaning',
@@ -659,32 +866,34 @@ const App = (() => {
           <button class="btn btn-primary btn-lg" id="start-btn">Start Studying</button>
         </div>
       `;
-      bindSetupListeners(container, state, renderSetup);
+      bindSetupListeners(container, state);
       document.getElementById('start-btn').addEventListener('click', startSession);
     }
 
     function renderCard() {
       if (currentIndex >= cards.length) { renderResults(); return; }
       const word = cards[currentIndex];
-      isFlipped = false; actionsShown = false;
+      isFlipped = false; actionsShown = false; locked = false;
 
       container.innerHTML = `
         <div class="flashcard-view">
           <div class="card-counter">${currentIndex + 1} / ${cards.length}</div>
           <div class="flashcard-container">
-            <div class="flashcard" id="flashcard">
-              <div class="flashcard-front">
-                <span class="flashcard-reading">${word.kanji !== word.reading ? word.reading : ''}</span>
-                <span class="flashcard-kanji">${word.kanji}</span>
-                <span class="flashcard-hint">Tap to flip</span>
-              </div>
-              <div class="flashcard-back">
-                <span class="flashcard-meaning">${word.meaning}</span>
-                <span class="tag">${getCategoryDisplayName(word.category)}</span>
+            <div class="flashcard-stage">
+              <div class="flashcard" id="flashcard" role="button" tabindex="0">
+                <div class="flashcard-front">
+                  <span class="flashcard-reading">${word.kanji !== word.reading ? word.reading : ''}</span>
+                  <span class="flashcard-kanji">${word.kanji}</span>
+                  <span class="flashcard-hint">Tap to flip</span>
+                </div>
+                <div class="flashcard-back" aria-hidden="true">
+                  <span class="flashcard-meaning">${word.meaning}</span>
+                  <span class="tag">${getCategoryDisplayName(word.category)}</span>
+                </div>
               </div>
             </div>
           </div>
-          <div class="flashcard-actions" id="flashcard-actions" style="visibility: hidden;">
+          <div class="flashcard-actions answer-actions" id="flashcard-actions">
             <button class="btn btn-danger" id="fc-dont-know">✕ Don't Know</button>
             <button class="btn btn-success" id="fc-know">✓ Know</button>
           </div>
@@ -693,13 +902,7 @@ const App = (() => {
       `;
 
       const flashcard = document.getElementById('flashcard');
-      const actions = document.getElementById('flashcard-actions');
-
-      flashcard.addEventListener('click', () => {
-        isFlipped = !isFlipped;
-        flashcard.classList.toggle('flipped');
-        if (!actionsShown) { actions.style.visibility = 'visible'; actionsShown = true; }
-      });
+      flashcard.addEventListener('click', flipCard);
 
       document.getElementById('fc-know').addEventListener('click', () => answer(true));
       document.getElementById('fc-dont-know').addEventListener('click', () => answer(false));
@@ -712,13 +915,28 @@ const App = (() => {
       }, { passive: true });
     }
 
+    function flipCard() {
+      const flashcard = document.getElementById('flashcard');
+      if (!flashcard || locked) return;
+      isFlipped = !isFlipped;
+      turnCard(flashcard, isFlipped);
+      document.getElementById('flashcard-actions').classList.add('shown');
+      actionsShown = true;
+    }
+
     function answer(correct) {
+      if (locked || !actionsShown || currentIndex >= cards.length) return;
+      locked = true;
       Storage.recordAnswer(cards[currentIndex].id, correct);
       Storage.updateStreak();
       if (correct) sessionCorrect++;
       sessionTotal++;
-      currentIndex++;
-      renderCard();
+      throwCard({
+        button: document.getElementById(correct ? 'fc-know' : 'fc-dont-know'),
+        stamp: correct ? '✓ Know' : '✕ Not yet',
+        stampClass: correct ? 'stamp-know' : 'stamp-dont-know',
+        toLeft: !correct,
+      }, () => { currentIndex++; renderCard(); });
     }
 
     function renderResults() {
@@ -734,25 +952,20 @@ const App = (() => {
           </div>
         </div></div>
       `;
-      document.getElementById('restart-btn').addEventListener('click', () => renderSetup());
+      celebrateResults(container, pct);
+      document.getElementById('restart-btn').addEventListener('click', () => { renderSetup(); playEnter(); });
     }
 
     keyHandler = (e) => {
       if (currentView !== 'flashcards') return;
       if (e.key === ' ' || e.key === 'Spacebar') {
+        // Already handled by a focused card, or meant for a focused button
+        if (e.defaultPrevented || e.target.closest?.('button, a')) return;
+        if (!document.getElementById('flashcard')) return;
         e.preventDefault();
-        const fc = document.getElementById('flashcard');
-        if (fc) {
-          isFlipped = !isFlipped;
-          fc.classList.toggle('flipped');
-          if (!actionsShown) {
-            const actions = document.getElementById('flashcard-actions');
-            if (actions) actions.style.visibility = 'visible';
-            actionsShown = true;
-          }
-        }
-      } else if (e.key === 'ArrowRight' && actionsShown) { answer(true); }
-      else if (e.key === 'ArrowLeft' && actionsShown) { answer(false); }
+        if (!e.repeat) flipCard();
+      } else if (e.key === 'ArrowRight') { answer(true); }
+      else if (e.key === 'ArrowLeft') { answer(false); }
     };
     document.addEventListener('keydown', keyHandler);
     currentCleanup = () => document.removeEventListener('keydown', keyHandler);
@@ -776,12 +989,13 @@ const App = (() => {
       questions = shuffleArray(pool).slice(0, count);
       currentIndex = 0; score = 0; answered = false;
       renderQuestion();
+      playEnter();
     }
 
     function renderSetup() {
       container.innerHTML = `
         <div class="study-setup">
-          <div class="view-header"><h1>📝 Multiple Choice Quiz</h1><p class="view-subtitle">Pick the correct answer</p></div>
+          <div class="view-header"><h1>${icon('quiz')} Multiple Choice Quiz</h1><p class="view-subtitle">Pick the correct answer</p></div>
           ${renderInstructions('How to Play', [
             '<strong>JP → EN:</strong> See a Japanese word, pick the English meaning',
             '<strong>EN → JP:</strong> See an English meaning, pick the Japanese word',
@@ -798,7 +1012,7 @@ const App = (() => {
           <button class="btn btn-primary btn-lg" id="start-btn">Start Quiz</button>
         </div>
       `;
-      bindSetupListeners(container, state, renderSetup);
+      bindSetupListeners(container, state);
       document.getElementById('start-btn').addEventListener('click', startSession);
     }
 
@@ -846,7 +1060,7 @@ const App = (() => {
           ${state.timer > 0 ? `<div class="countdown-bar" id="countdown-bar" style="width: 100%"></div>` : ''}
           <div class="quiz-header">
             <div class="card-counter">${currentIndex + 1} / ${questions.length}</div>
-            <div class="quiz-score">Score: ${score}</div>
+            <div class="quiz-score">Score: <span id="quiz-score-value">${score}</span></div>
           </div>
           <div class="quiz-word-container">${questionDisplay}</div>
           <div class="quiz-options" id="quiz-options">
@@ -887,9 +1101,19 @@ const App = (() => {
           const isCorrect = btn.dataset.correct === 'true';
           Storage.recordAnswer(word.id, isCorrect);
           Storage.updateStreak();
-          if (isCorrect) { score++; btn.classList.add('correct'); }
-          else { btn.classList.add('wrong'); document.querySelector('.quiz-option[data-correct="true"]').classList.add('correct'); }
-          setTimeout(() => { currentIndex++; renderQuestion(); }, 1200);
+          document.getElementById('quiz-options').classList.add('answered');
+          if (isCorrect) {
+            score++;
+            btn.classList.add('correct');
+            const scoreEl = document.getElementById('quiz-score-value');
+            scoreEl.textContent = score;
+            replay(scoreEl, 'bump');
+            burstPetals(btn);
+          } else {
+            btn.classList.add('wrong');
+            document.querySelector('.quiz-option[data-correct="true"]').classList.add('correct');
+          }
+          later(() => { currentIndex++; renderQuestion(); }, 1200);
         });
       });
     }
@@ -897,9 +1121,10 @@ const App = (() => {
     function handleTimeout(word) {
       answered = true;
       Storage.recordAnswer(word.id, false);
+      document.getElementById('quiz-options')?.classList.add('answered');
       document.querySelector('.quiz-option[data-correct="true"]')?.classList.add('correct');
       document.querySelectorAll('.quiz-option:not([data-correct="true"])').forEach(b => b.classList.add('wrong'));
-      setTimeout(() => { currentIndex++; renderQuestion(); }, 1200);
+      later(() => { currentIndex++; renderQuestion(); }, 1200);
     }
 
     function renderQuizResults() {
@@ -916,7 +1141,8 @@ const App = (() => {
           </div>
         </div></div>
       `;
-      document.getElementById('restart-btn').addEventListener('click', () => renderSetup());
+      celebrateResults(container, pct);
+      document.getElementById('restart-btn').addEventListener('click', () => { renderSetup(); playEnter(); });
     }
 
     currentCleanup = () => { if (timerInterval) clearInterval(timerInterval); };
@@ -938,12 +1164,13 @@ const App = (() => {
       words = shuffleArray(pool).slice(0, count);
       currentIndex = 0; score = 0; streak = 0; bestStreak = 0;
       renderPrompt();
+      playEnter();
     }
 
     function renderSetup() {
       container.innerHTML = `
         <div class="study-setup">
-          <div class="view-header"><h1>⌨️ Typing Practice</h1><p class="view-subtitle">Type the correct answer</p></div>
+          <div class="view-header"><h1>${icon('typing')} Typing Practice</h1><p class="view-subtitle">Type the correct answer</p></div>
           ${renderInstructions('How to Play', [
             '<strong>JP → EN:</strong> See Japanese, type the English meaning',
             '<strong>EN → JP:</strong> See English, type the hiragana reading',
@@ -960,7 +1187,7 @@ const App = (() => {
           <button class="btn btn-primary btn-lg" id="start-btn">Start Practicing</button>
         </div>
       `;
-      bindSetupListeners(container, state, renderSetup);
+      bindSetupListeners(container, state);
       document.getElementById('start-btn').addEventListener('click', startSession);
     }
 
@@ -998,51 +1225,62 @@ const App = (() => {
           <div class="typing-header">
             <div class="card-counter">${currentIndex + 1} / ${words.length}</div>
             <div class="typing-streak ${streak > 0 ? 'active' : ''}">${streak > 0 ? `🔥 ${streak} streak` : ''}</div>
-            <div class="quiz-score">Score: ${score}</div>
+            <div class="quiz-score">Score: <span id="typing-score-value">${score}</span></div>
           </div>
           <div class="typing-prompt">${promptDisplay}</div>
           <div class="typing-input-container">
             <input type="text" id="typing-input" class="typing-input" placeholder="${placeholder}" autocomplete="off" autofocus />
             <button class="btn btn-primary" id="typing-submit">Check</button>
           </div>
-          <div class="typing-feedback" id="typing-feedback"></div>
-          <button class="btn btn-secondary btn-sm" id="typing-skip" style="margin-top: 1rem;">Skip →</button>
+          <div class="typing-feedback" id="typing-feedback" role="status"></div>
+          <button class="btn btn-secondary btn-sm" id="typing-skip">Skip →</button>
         </div>
       `;
 
       const input = document.getElementById('typing-input');
       const feedback = document.getElementById('typing-feedback');
+      const submitBtn = document.getElementById('typing-submit');
+      const skipBtn = document.getElementById('typing-skip');
+      let done = false;
+
+      // Shows the result, locks every control so nothing counts twice, then moves on
+      function finish(isCorrect, message, delay) {
+        done = true;
+        feedback.textContent = message;
+        feedback.className = `typing-feedback show ${isCorrect ? 'correct' : 'wrong'}`;
+        input.classList.add(isCorrect ? 'correct' : 'wrong');
+        input.disabled = submitBtn.disabled = skipBtn.disabled = true;
+        later(() => { currentIndex++; renderPrompt(); }, delay);
+      }
 
       function checkAnswer() {
+        if (done) return;
         const userAnswer = input.value.trim();
-        if (!userAnswer) return;
+        if (!userAnswer) { replay(input, 'nudge'); input.focus(); return; }
         const isCorrect = fuzzyMatch(userAnswer, expectedAnswer);
         Storage.recordAnswer(word.id, isCorrect);
         Storage.updateStreak();
         if (isCorrect) {
           score++; streak++; bestStreak = Math.max(bestStreak, streak);
-          feedback.innerHTML = `<span class="feedback-correct">✓ Correct!</span>`;
-          feedback.className = 'typing-feedback show correct';
+          const scoreEl = document.getElementById('typing-score-value');
+          scoreEl.textContent = score;
+          replay(scoreEl, 'bump');
+          burstPetals(input);
         } else {
           streak = 0;
-          feedback.innerHTML = `<span class="feedback-wrong">✕ ${expectedAnswer}</span>`;
-          feedback.className = 'typing-feedback show wrong';
         }
-        input.disabled = true;
-        document.getElementById('typing-submit').disabled = true;
-        setTimeout(() => { currentIndex++; renderPrompt(); }, 1500);
+        finish(isCorrect, isCorrect ? '✓ Correct!' : `✕ ${expectedAnswer}`, 1500);
       }
 
-      document.getElementById('typing-submit').addEventListener('click', checkAnswer);
+      submitBtn.addEventListener('click', checkAnswer);
       input.addEventListener('keydown', e => { if (e.key === 'Enter') checkAnswer(); });
-      document.getElementById('typing-skip').addEventListener('click', () => {
+      skipBtn.addEventListener('click', () => {
+        if (done) return;
         streak = 0;
         Storage.recordAnswer(word.id, false);
-        feedback.innerHTML = `<span class="feedback-skip">Skipped — ${expectedAnswer}</span>`;
-        feedback.className = 'typing-feedback show wrong';
-        setTimeout(() => { currentIndex++; renderPrompt(); }, 1200);
+        finish(false, `Skipped: ${expectedAnswer}`, 1200);
       });
-      setTimeout(() => input.focus(), 100);
+      later(() => input.focus(), 100);
     }
 
     function renderTypingResults() {
@@ -1059,7 +1297,8 @@ const App = (() => {
           </div>
         </div></div>
       `;
-      document.getElementById('restart-btn').addEventListener('click', () => renderSetup());
+      celebrateResults(container, pct);
+      document.getElementById('restart-btn').addEventListener('click', () => { renderSetup(); playEnter(); });
     }
 
     renderSetup();
@@ -1097,6 +1336,7 @@ const App = (() => {
       flippedCards = []; matchedPairs = 0; moves = 0; seconds = 0; locked = false;
       renderBoard();
       startTimer();
+      playEnter();
     }
 
     function startTimer() {
@@ -1117,7 +1357,7 @@ const App = (() => {
 
       container.innerHTML = `
         <div class="study-setup">
-          <div class="view-header"><h1>🧩 Matching Game</h1><p class="view-subtitle">Match pairs by flipping cards</p></div>
+          <div class="view-header"><h1>${icon('matching')} Matching Game</h1><p class="view-subtitle">Match pairs by flipping cards</p></div>
           ${renderInstructions('How to Play', [
             'Flip two cards at a time by clicking/tapping them',
             'If the two cards are a matching pair, they stay revealed',
@@ -1129,13 +1369,13 @@ const App = (() => {
           <div class="setup-section">
             <div class="setup-section-title"><span class="setup-section-icon">🎯</span> Match Type</div>
             <div class="direction-selector" style="grid-template-columns: repeat(3, 1fr);">
-              <button class="direction-option ${state.matchType === 'jp2en' ? 'active' : ''}" data-matchtype="jp2en">
+              <button class="direction-option ${state.matchType === 'jp2en' ? 'active' : ''}" aria-pressed="${state.matchType === 'jp2en'}" data-matchtype="jp2en">
                 <span class="direction-option-icon">日↔英</span><span class="direction-option-label">JP ↔ EN</span>
               </button>
-              <button class="direction-option ${state.matchType === 'kanji2hira' ? 'active' : ''}" data-matchtype="kanji2hira">
+              <button class="direction-option ${state.matchType === 'kanji2hira' ? 'active' : ''}" aria-pressed="${state.matchType === 'kanji2hira'}" data-matchtype="kanji2hira">
                 <span class="direction-option-icon">漢↔ひ</span><span class="direction-option-label">Kanji ↔ Hira</span>
               </button>
-              <button class="direction-option ${state.matchType === 'mix' ? 'active' : ''}" data-matchtype="mix">
+              <button class="direction-option ${state.matchType === 'mix' ? 'active' : ''}" aria-pressed="${state.matchType === 'mix'}" data-matchtype="mix">
                 <span class="direction-option-icon">🔀</span><span class="direction-option-label">Random Mix</span>
               </button>
             </div>
@@ -1147,7 +1387,7 @@ const App = (() => {
                 const gs = GRID_SIZES[size];
                 const best = Storage.getBestScore(size);
                 return `
-                  <button class="grid-size-option ${state.gridSize === size ? 'active' : ''}" data-gridsize="${size}">
+                  <button class="grid-size-option ${state.gridSize === size ? 'active' : ''}" aria-pressed="${state.gridSize === size}" data-gridsize="${size}">
                     <div class="grid-size-preview ${size}">${Array(gs.pairs * 2).fill('<span class="grid-size-dot"></span>').join('')}</div>
                     <span class="grid-size-label">${size.charAt(0).toUpperCase() + size.slice(1)} (${gs.pairs} pairs)</span>
                     ${best ? `<span class="best-score-badge">🏆 ${best.moves} moves</span>` : ''}
@@ -1162,14 +1402,9 @@ const App = (() => {
         </div>
       `;
 
-      // Match type listeners
-      container.querySelectorAll('[data-matchtype]').forEach(btn => {
-        btn.addEventListener('click', () => { state.matchType = btn.dataset.matchtype; renderSetup(); });
-      });
-      container.querySelectorAll('[data-gridsize]').forEach(btn => {
-        btn.addEventListener('click', () => { state.gridSize = btn.dataset.gridsize; renderSetup(); });
-      });
-      bindSetupListeners(container, state, renderSetup);
+      bindOptions(container, '[data-matchtype]', d => { state.matchType = d.matchtype; });
+      bindOptions(container, '[data-gridsize]', d => { state.gridSize = d.gridsize; });
+      bindSetupListeners(container, state);
       document.getElementById('start-btn').addEventListener('click', () => {
         if (state.matchType === 'mix') state.matchType = Math.random() > 0.5 ? 'jp2en' : 'kanji2hira';
         startSession();
@@ -1181,13 +1416,13 @@ const App = (() => {
       container.innerHTML = `
         <div class="matching-view">
           <div class="matching-header">
-            <div class="match-stat"><span id="match-timer">0:00</span> ⏱️</div>
-            <div class="match-stat">Moves: <span id="match-moves">${moves}</span></div>
-            <div class="match-stat">Pairs: <span id="match-pairs">${matchedPairs}/${pairCount}</span></div>
+            <div class="match-stat">⏱️ <span class="match-stat-value" id="match-timer">0:00</span></div>
+            <div class="match-stat">Moves: <span class="match-stat-value" id="match-moves">${moves}</span></div>
+            <div class="match-stat">Pairs: <span class="match-stat-value" id="match-pairs">${matchedPairs}/${pairCount}</span></div>
           </div>
           <div class="matching-grid" id="matching-grid" style="--cols: ${cols}">
             ${matchCards.map((card, i) => `
-              <div class="match-card ${card.flipped ? 'flipped' : ''} ${card.matched ? 'matched' : ''}" data-index="${i}">
+              <div class="match-card ${card.flipped ? 'flipped' : ''} ${card.matched ? 'matched' : ''}" role="button" tabindex="0" aria-label="Card ${i + 1}, face down" data-index="${i}">
                 <div class="match-card-inner">
                   <div class="match-card-front"><span class="match-card-symbol">?</span></div>
                   <div class="match-card-back ${card.type === 'jp' ? 'match-jp' : 'match-en'}">
@@ -1212,34 +1447,45 @@ const App = (() => {
       if (card.flipped || card.matched) return;
       card.flipped = true;
       element.classList.add('flipped');
+      element.setAttribute('aria-label', card.display);
       flippedCards.push({ index, element, card });
 
       if (flippedCards.length === 2) {
         moves++;
-        document.getElementById('match-moves').textContent = moves;
+        const movesEl = document.getElementById('match-moves');
+        movesEl.textContent = moves;
+        replay(movesEl, 'bump');
         locked = true;
         const [a, b] = flippedCards;
         if (a.card.pairId === b.card.pairId && a.card.type !== b.card.type) {
-          setTimeout(() => {
+          later(() => {
             a.card.matched = true; b.card.matched = true;
             a.element.classList.add('matched'); b.element.classList.add('matched');
             matchedPairs++;
-            document.getElementById('match-pairs').textContent = `${matchedPairs}/${pairCount}`;
+            const pairsEl = document.getElementById('match-pairs');
+            pairsEl.textContent = `${matchedPairs}/${pairCount}`;
+            replay(pairsEl, 'bump');
+            burstPetals(a.element, 8); burstPetals(b.element, 8);
             Storage.recordAnswer(a.card.word.id, true);
             Storage.updateStreak();
             flippedCards = []; locked = false;
             if (matchedPairs === pairCount) {
               clearInterval(timerInterval);
               const isNewBest = Storage.setBestScore(state.gridSize, { moves, time: seconds });
-              setTimeout(() => renderMatchResults(isNewBest), 600);
+              later(() => renderMatchResults(isNewBest), 900);
             }
           }, 400);
         } else {
-          setTimeout(() => {
-            a.card.flipped = false; b.card.flipped = false;
-            a.element.classList.remove('flipped'); b.element.classList.remove('flipped');
+          // Let the second card finish turning, show the miss, then turn both back
+          later(() => { a.element.classList.add('mismatch'); b.element.classList.add('mismatch'); }, 420);
+          later(() => {
+            [a, b].forEach(({ card, element, index }) => {
+              card.flipped = false;
+              element.classList.remove('flipped', 'mismatch');
+              element.setAttribute('aria-label', `Card ${index + 1}, face down`);
+            });
             flippedCards = []; locked = false;
-          }, 800);
+          }, 1050);
         }
       }
     }
@@ -1260,7 +1506,8 @@ const App = (() => {
           </div>
         </div></div>
       `;
-      document.getElementById('restart-btn').addEventListener('click', () => renderSetup());
+      celebrateResults(container, 100);
+      document.getElementById('restart-btn').addEventListener('click', () => { renderSetup(); playEnter(); });
     }
 
     currentCleanup = () => { if (timerInterval) clearInterval(timerInterval); };
@@ -1307,7 +1554,7 @@ const App = (() => {
 
         accordionHtml += `
           <div class="kanji-accordion-item washi-card">
-            <div class="kanji-accordion-header ${isFirst ? 'open' : ''}" data-category="${catId}">
+            <div class="kanji-accordion-header ${isFirst ? 'open' : ''}" role="button" tabindex="0" aria-expanded="${isFirst}" aria-controls="accordion-body-${catId}" data-category="${catId}">
               <span class="kanji-accordion-icon">${catMeta.icon}</span>
               <span class="kanji-accordion-title">${catMeta.name}</span>
               <span class="kanji-accordion-count">${catKanji.length}</span>
@@ -1316,7 +1563,7 @@ const App = (() => {
             <div class="kanji-accordion-body kanji-grid" id="accordion-body-${catId}" style="display: ${isFirst ? 'grid' : 'none'};">
               ${catKanji.map(k => {
                 const mastery = Storage.getKanjiMasteryLevel(k.character);
-                return `<div class="kanji-card ${mastery}" data-char="${k.character}" title="${k.meanings.slice(0, 2).join(', ')}">${k.character}</div>`;
+                return `<div class="kanji-card ${mastery}" role="button" tabindex="0" data-char="${k.character}" title="${k.meanings.slice(0, 2).join(', ')}">${k.character}</div>`;
               }).join('')}
             </div>
           </div>
@@ -1358,7 +1605,7 @@ const App = (() => {
       `;
 
       // Event listener for clicking kanji cards inside any grid
-      container.addEventListener('click', e => {
+      document.getElementById('kanji-browse-container').addEventListener('click', e => {
         const card = e.target.closest('.kanji-card');
         if (card) showKanjiDetail(card.dataset.char);
       });
@@ -1371,6 +1618,7 @@ const App = (() => {
           const isOpen = body.style.display === 'grid';
           body.style.display = isOpen ? 'none' : 'grid';
           header.classList.toggle('open', !isOpen);
+          header.setAttribute('aria-expanded', !isOpen);
         });
       });
 
@@ -1390,14 +1638,14 @@ const App = (() => {
           if (results.length > 0) {
             searchResultsGrid.innerHTML = results.map(k => {
               const mastery = Storage.getKanjiMasteryLevel(k.character);
-              return `<div class="kanji-card ${mastery}" data-char="${k.character}" title="${k.meanings.slice(0, 2).join(', ')}">${k.character}</div>`;
+              return `<div class="kanji-card ${mastery}" role="button" tabindex="0" data-char="${k.character}" title="${k.meanings.slice(0, 2).join(', ')}">${k.character}</div>`;
             }).join('');
           } else {
             searchResultsGrid.innerHTML = '<div class="empty-state-simple">No matching kanji found.</div>';
           }
         } else {
           searchResultsContainer.style.display = 'none';
-          accordionList.style.display = 'block';
+          accordionList.style.display = '';
         }
       });
     }
@@ -1409,6 +1657,7 @@ const App = (() => {
 
       const browseContainer = document.getElementById('kanji-browse-container');
       const panel = document.getElementById('kanji-detail-panel');
+      const listScroll = window.scrollY;
       browseContainer.style.display = 'none';
       panel.style.display = '';
 
@@ -1418,7 +1667,7 @@ const App = (() => {
           <button class="btn btn-secondary btn-sm" id="back-to-kanji">← Back to Kanji List</button>
           <div class="kanji-detail-char">${char}</div>
           <span class="tag tag-${mastery}" style="display: block; text-align: center; margin-bottom: 1rem; width: fit-content; margin-left: auto; margin-right: auto;">${mastery}</span>
-          <a href="#/kanji-writing?char=${encodeURIComponent(char)}" class="btn btn-primary" id="practice-writing-btn" style="display: block; text-align: center; margin-bottom: 1.5rem; width: fit-content; margin-left: auto; margin-right: auto;">🖌️ Practice Writing</a>
+          <a href="#/kanji-writing?char=${encodeURIComponent(char)}" class="btn btn-primary" id="practice-writing-btn" style="display: flex; margin: 0 auto 1.5rem; width: fit-content;">${icon('writing')} Practice Writing</a>
 
           <div class="kanji-detail-section">
             <div class="kanji-detail-section-title">Meanings</div>
@@ -1442,7 +1691,9 @@ const App = (() => {
         panel.style.display = 'none';
         browseContainer.style.display = '';
         currentDetailChar = null;
+        window.scrollTo({ top: listScroll, behavior: 'instant' });
       });
+      window.scrollTo({ top: 0, behavior: 'instant' });
     }
 
     renderBrowse();
@@ -1471,8 +1722,17 @@ const App = (() => {
 
     let transitionTimer = null;
     let writerInstance = null;
+    let guideRun = 0; // goes up whenever a phase starts, so an old guide can't restart it
+
+    const onThemeChange = () => {
+      if (!writerInstance) return;
+      Object.entries(getWriterColors()).forEach(([name, value]) => writerInstance.updateColor(name, value));
+    };
+    document.addEventListener('themechange', onThemeChange);
 
     currentCleanup = () => {
+      document.removeEventListener('themechange', onThemeChange);
+      guideRun++;
       if (transitionTimer) {
         clearInterval(transitionTimer);
         transitionTimer = null;
@@ -1507,8 +1767,8 @@ const App = (() => {
       container.innerHTML = `
         <div class="kanji-writing-view">
           <div class="view-header">
-            <a href="#/kanji" class="btn btn-secondary btn-sm" style="margin-bottom: var(--space-md); display: inline-flex; align-items: center; gap: 0.5rem;">← Back to Kanji List</a>
-            <h1>🖌️ Kanji Writing Practice</h1>
+            <a href="#/kanji" class="btn btn-secondary btn-sm" style="margin-bottom: var(--space-lg);">← Back to Kanji List</a>
+            <h1>${icon('writing')} Kanji Writing Practice</h1>
             <p class="view-subtitle">Select a Kanji character to practice drawing</p>
           </div>
           ${renderInstructions('About Kanji Writing', [
@@ -1517,7 +1777,7 @@ const App = (() => {
             'Phase 2: Memory Mode hides all guides. You must draw the character from memory.',
             'Complete Phase 2 successfully to improve the Kanji\'s mastery level.'
           ])}
-          <div class="kanji-selection-panel washi-card" style="padding: var(--space-xl); background: var(--bg-secondary); border: 1px solid var(--glass-border); border-radius: var(--radius-lg); margin-top: var(--space-lg);">
+          <div class="kanji-selection-panel washi-card" style="padding: var(--space-xl); margin-top: var(--space-lg);">
             <div class="kanji-grid">
               ${kanjiList.map(k => {
                 const mastery = Storage.getKanjiMasteryLevel(k.character);
@@ -1531,7 +1791,6 @@ const App = (() => {
 
     function renderPractice() {
       const mastery = Storage.getKanjiMasteryLevel(char);
-      const isDark = document.body.classList.contains('dark');
 
       const currentIndex = kanjiList.findIndex(k => k.character === char);
       let nextChar = null;
@@ -1542,8 +1801,8 @@ const App = (() => {
       container.innerHTML = `
         <div class="kanji-writing-view">
           <div class="view-header">
-            <a href="#/kanji" class="btn btn-secondary btn-sm" style="margin-bottom: var(--space-sm); display: inline-flex; align-items: center; gap: 0.5rem;">← Back to Kanji List</a>
-            <h1>🖌️ Kanji Writing Practice</h1>
+            <a href="#/kanji" class="btn btn-secondary btn-sm" style="margin-bottom: var(--space-lg);">← Back to Kanji List</a>
+            <h1>${icon('writing')} Kanji Writing Practice</h1>
             <p class="view-subtitle">Phase 1: Trace Outline</p>
           </div>
 
@@ -1560,7 +1819,7 @@ const App = (() => {
 
               <div class="kanji-controls-card washi-card">
                 <button class="btn btn-secondary btn-block" id="btn-show-guide">📖 Show Guide</button>
-                <button class="btn btn-secondary btn-block" id="btn-toggle-outline">👁️ Toggle Outline</button>
+                <button class="btn btn-secondary btn-block" id="btn-toggle-outline" aria-pressed="true">👁️ Outline: On</button>
                 <button class="btn btn-secondary btn-block" id="btn-reset-canvas">🔄 Reset Canvas</button>
                 <button class="btn btn-secondary btn-block" id="btn-skip-phase">➡️ Skip to Memory Mode</button>
                 <button class="btn btn-secondary btn-block" id="btn-back-to-trace" style="display: none;">⬅️ Back to Trace Mode</button>
@@ -1574,7 +1833,7 @@ const App = (() => {
                 <span class="phase-badge" id="badge-phase2">Phase 2: Draw from Memory</span>
               </div>
 
-              <div class="kanji-canvas-wrapper">
+              <div class="kanji-canvas-wrapper" id="kanji-canvas-wrapper">
                 <div id="kanji-writer-target"></div>
                 
                 <div class="canvas-transition-overlay" id="canvas-transition-overlay" style="display: none;">
@@ -1602,7 +1861,7 @@ const App = (() => {
                 </div>
               </div>
 
-              <div class="kanji-writing-feedback" id="writing-feedback">Loading character data...</div>
+              <div class="kanji-writing-feedback" id="writing-feedback" role="status">Loading character data...</div>
             </div>
           </div>
         </div>
@@ -1611,25 +1870,34 @@ const App = (() => {
       initWriter();
     }
 
-    function initWriter() {
-      const isDark = document.body.classList.contains('dark');
-      const outlineColor = isDark ? '#4a4844' : '#c4beb7';
-      const strokeColor = isDark ? '#f5f4ef' : '#262626';
-      const highlightColor = isDark ? '#8cd9a7' : '#2e7d32';
+    function getWriterColors() {
+      return isDarkTheme()
+        ? { outlineColor: '#4f5a53', strokeColor: '#f5f4ef', drawingColor: '#f5f4ef', highlightColor: '#8cd9a7' }
+        : { outlineColor: '#c0b9af', strokeColor: '#262626', drawingColor: '#262626', highlightColor: '#2e7d32' };
+    }
 
+    // Colours the canvas edge for a moment after each stroke
+    function flashCanvas(className) {
+      const wrapper = document.getElementById('kanji-canvas-wrapper');
+      if (!wrapper) return;
+      wrapper.classList.remove('stroke-ok', 'stroke-miss');
+      replay(wrapper, className);
+      later(() => wrapper.classList.remove(className), 450);
+    }
+
+    function initWriter() {
       const target = document.getElementById('kanji-writer-target');
       if (!target) return;
       target.innerHTML = '';
 
+      // Fit small phones, where the canvas is narrower than 300px
+      const size = Math.min(300, document.getElementById('kanji-canvas-wrapper').clientWidth);
       const writer = HanziWriter.create('kanji-writer-target', char, {
-        width: 300,
-        height: 300,
+        width: size,
+        height: size,
         showOutline: true,
         showCharacter: false,
-        strokeColor: strokeColor,
-        outlineColor: outlineColor,
-        drawingColor: strokeColor,
-        highlightColor: highlightColor,
+        ...getWriterColors(),
         strokeFadeDuration: 200,
         strokeWidth: 10,
         drawingWidth: 10,
@@ -1649,26 +1917,6 @@ const App = (() => {
         window.currentTestNext = null;
       }
 
-      const themeToggle = document.getElementById('theme-toggle');
-      if (themeToggle) {
-        const originalOnClick = themeToggle.onclick;
-        themeToggle.onclick = (e) => {
-          if (originalOnClick) originalOnClick(e);
-          setTimeout(() => {
-            const isDarkNew = document.body.classList.contains('dark');
-            const oCol = isDarkNew ? '#4a4844' : '#c4beb7';
-            const sCol = isDarkNew ? '#f5f4ef' : '#262626';
-            const hCol = isDarkNew ? '#8cd9a7' : '#2e7d32';
-            if (writerInstance) {
-              writerInstance.updateColor('outlineColor', oCol);
-              writerInstance.updateColor('strokeColor', sCol);
-              writerInstance.updateColor('drawingColor', sCol);
-              writerInstance.updateColor('highlightColor', hCol);
-            }
-          }, 50);
-        };
-      }
-
       startPhase1();
 
       if (queryParams.test === 'true') {
@@ -1684,6 +1932,7 @@ const App = (() => {
     }
 
     function startPhase1() {
+      guideRun++;
       window.currentTestPhase = 1;
       const subtitle = document.querySelector('.kanji-writing-view .view-subtitle');
       if (subtitle) subtitle.textContent = 'Phase 1: Trace Outline';
@@ -1706,12 +1955,14 @@ const App = (() => {
         showOutline: true,
         onMistake: function(strokeData) {
           feedback.textContent = `❌ Match the stroke direction! (Stroke ${strokeData.strokeNum + 1})`;
+          flashCanvas('stroke-miss');
           feedback.className = 'kanji-writing-feedback error';
         },
         onCorrectStroke: function(strokeData) {
           const current = strokeData.strokeNum + 1;
           const total = strokeData.strokeNum + strokeData.strokesRemaining + 1;
           feedback.textContent = `✓ Nice! Correct stroke ${current} of ${total}.`;
+          flashCanvas('stroke-ok');
           feedback.className = 'kanji-writing-feedback success';
         },
         onComplete: function() {
@@ -1735,6 +1986,7 @@ const App = (() => {
       if (transitionTimer) clearInterval(transitionTimer);
       transitionTimer = setInterval(() => {
         countdown--;
+        replay(countdownText, 'bump');
         if (countdown <= 0) {
           clearInterval(transitionTimer);
           transitionTimer = null;
@@ -1752,6 +2004,7 @@ const App = (() => {
     }
 
     function startPhase2() {
+      guideRun++;
       window.currentTestPhase = 2;
       const subtitle = document.querySelector('.kanji-writing-view .view-subtitle');
       if (subtitle) subtitle.textContent = 'Phase 2: Write from Memory';
@@ -1774,12 +2027,14 @@ const App = (() => {
         showOutline: false,
         onMistake: function(strokeData) {
           feedback.textContent = `❌ Try that stroke again. (Mistakes: ${strokeData.mistakesOnStroke})`;
+          flashCanvas('stroke-miss');
           feedback.className = 'kanji-writing-feedback error';
         },
         onCorrectStroke: function(strokeData) {
           const current = strokeData.strokeNum + 1;
           const total = strokeData.strokeNum + strokeData.strokesRemaining + 1;
           feedback.textContent = `✓ Correct! Stroke ${current}/${total}.`;
+          flashCanvas('stroke-ok');
           feedback.className = 'kanji-writing-feedback success';
         },
         onComplete: function() {
@@ -1798,6 +2053,7 @@ const App = (() => {
 
       const overlay = document.getElementById('victory-overlay');
       overlay.style.display = 'flex';
+      later(() => burstPetals(overlay, 22), 200);
 
       const infoText = document.getElementById('mastery-update-info');
       if (infoText) {
@@ -1820,37 +2076,50 @@ const App = (() => {
       const skipBtn = document.getElementById('btn-skip-phase');
       const backBtn = document.getElementById('btn-back-to-trace');
 
+      const wrapper = document.getElementById('kanji-canvas-wrapper');
+      const feedback = document.getElementById('writing-feedback');
+      const restartPhase = phase === 1 ? startPhase1 : startPhase2;
+      wrapper.classList.remove('playing');
+
       if (showGuideBtn) {
-        const newShowGuide = showGuideBtn.cloneNode(true);
-        showGuideBtn.parentNode.replaceChild(newShowGuide, showGuideBtn);
-        newShowGuide.onclick = () => {
-          if (writerInstance) writerInstance.animateCharacter();
+        showGuideBtn.disabled = false;
+        showGuideBtn.classList.remove('busy');
+        showGuideBtn.textContent = '📖 Show Guide';
+        showGuideBtn.onclick = () => {
+          if (!writerInstance) return;
+          const run = ++guideRun;
+          showGuideBtn.disabled = true;
+          showGuideBtn.classList.add('busy');
+          showGuideBtn.textContent = '▶ Playing guide…';
+          wrapper.classList.add('playing');
+          feedback.textContent = 'Watch the stroke order, then draw it yourself.';
+          feedback.className = 'kanji-writing-feedback';
+          // Playing the guide ends the drawing quiz, so start the phase again afterwards
+          writerInstance.animateCharacter({
+            onComplete: () => later(() => { if (run === guideRun) restartPhase(); }, 700),
+          });
         };
       }
 
       if (toggleOutlineBtn) {
-        const newToggle = toggleOutlineBtn.cloneNode(true);
-        toggleOutlineBtn.parentNode.replaceChild(newToggle, toggleOutlineBtn);
         let outlineVisible = phase === 1;
-        newToggle.onclick = () => {
+        const showState = () => {
+          toggleOutlineBtn.textContent = `👁️ Outline: ${outlineVisible ? 'On' : 'Off'}`;
+          toggleOutlineBtn.setAttribute('aria-pressed', outlineVisible);
+        };
+        showState();
+        toggleOutlineBtn.onclick = () => {
           outlineVisible = !outlineVisible;
-          if (outlineVisible) {
-            writerInstance.showOutline();
-          } else {
-            writerInstance.hideOutline();
-          }
+          if (outlineVisible) writerInstance.showOutline();
+          else writerInstance.hideOutline();
+          showState();
         };
       }
 
       if (resetBtn) {
-        const newReset = resetBtn.cloneNode(true);
-        resetBtn.parentNode.replaceChild(newReset, resetBtn);
-        newReset.onclick = () => {
-          if (phase === 1) {
-            startPhase1();
-          } else {
-            startPhase2();
-          }
+        resetBtn.onclick = () => {
+          restartPhase();
+          showToast('Canvas cleared');
         };
       }
 
@@ -1873,7 +2142,7 @@ const App = (() => {
   // ═══════════════════════════════════════════════════════════
 
   function renderSRS(container) {
-    let dueCards = [], newCards = [], allCards = [], currentIndex = 0, isFlipped = false, actionsShown = false;
+    let dueCards = [], newCards = [], allCards = [], currentIndex = 0, isFlipped = false, actionsShown = false, locked = false;
     let sessionStats = { again: 0, hard: 0, good: 0, easy: 0 };
     let keyHandler = null;
 
@@ -1893,7 +2162,7 @@ const App = (() => {
 
       const word = allCards[currentIndex];
       const nextIntervals = SRS.getNextIntervals(word.id);
-      isFlipped = false; actionsShown = false;
+      isFlipped = false; actionsShown = false; locked = false;
 
       container.innerHTML = `
         <div class="srs-view">
@@ -1902,19 +2171,21 @@ const App = (() => {
             <div class="srs-box-info"><span class="tag tag-srs">${SRS.getBoxName(word.srs?.box || 0)}</span></div>
           </div>
           <div class="flashcard-container">
-            <div class="flashcard srs-card" id="srs-card">
-              <div class="flashcard-front">
-                <span class="flashcard-reading">${word.kanji !== word.reading ? word.reading : ''}</span>
-                <span class="flashcard-kanji">${word.kanji}</span>
-                <span class="flashcard-hint">Tap to reveal</span>
-              </div>
-              <div class="flashcard-back">
-                <span class="flashcard-meaning">${word.meaning}</span>
-                <span class="tag">${getCategoryDisplayName(word.category)}</span>
+            <div class="flashcard-stage">
+              <div class="flashcard" id="srs-card" role="button" tabindex="0">
+                <div class="flashcard-front">
+                  <span class="flashcard-reading">${word.kanji !== word.reading ? word.reading : ''}</span>
+                  <span class="flashcard-kanji">${word.kanji}</span>
+                  <span class="flashcard-hint">Tap to reveal</span>
+                </div>
+                <div class="flashcard-back" aria-hidden="true">
+                  <span class="flashcard-meaning">${word.meaning}</span>
+                  <span class="tag">${getCategoryDisplayName(word.category)}</span>
+                </div>
               </div>
             </div>
           </div>
-          <div class="srs-buttons" id="srs-buttons" style="visibility: hidden;">
+          <div class="srs-buttons answer-actions" id="srs-buttons">
             <button class="srs-btn srs-again" data-rating="0"><span class="srs-btn-label">Again</span><span class="srs-btn-interval">${nextIntervals.again}</span></button>
             <button class="srs-btn srs-hard" data-rating="1"><span class="srs-btn-label">Hard</span><span class="srs-btn-interval">${nextIntervals.hard}</span></button>
             <button class="srs-btn srs-good" data-rating="2"><span class="srs-btn-label">Good</span><span class="srs-btn-interval">${nextIntervals.good}</span></button>
@@ -1924,27 +2195,34 @@ const App = (() => {
         </div>
       `;
 
-      const card = document.getElementById('srs-card');
-      const buttons = document.getElementById('srs-buttons');
-
-      card.addEventListener('click', () => {
-        isFlipped = !isFlipped;
-        card.classList.toggle('flipped');
-        if (!actionsShown) { buttons.style.visibility = 'visible'; actionsShown = true; }
-      });
-
+      document.getElementById('srs-card').addEventListener('click', flipCard);
       document.querySelectorAll('.srs-btn').forEach(btn => {
         btn.addEventListener('click', () => rateSRS(parseInt(btn.dataset.rating)));
       });
     }
 
+    function flipCard() {
+      const card = document.getElementById('srs-card');
+      if (!card || locked) return;
+      isFlipped = !isFlipped;
+      turnCard(card, isFlipped);
+      document.getElementById('srs-buttons').classList.add('shown');
+      actionsShown = true;
+    }
+
     function rateSRS(rating) {
+      if (locked || !actionsShown || currentIndex >= allCards.length) return;
+      locked = true;
       const word = allCards[currentIndex];
       SRS.review(word.id, rating);
-      const names = ['again', 'hard', 'good', 'easy'];
-      sessionStats[names[rating]]++;
-      currentIndex++;
-      renderReview();
+      const name = ['again', 'hard', 'good', 'easy'][rating];
+      sessionStats[name]++;
+      throwCard({
+        button: document.querySelector(`.srs-btn[data-rating="${rating}"]`),
+        stamp: name[0].toUpperCase() + name.slice(1),
+        stampClass: `stamp-${name}`,
+        toLeft: name === 'again',
+      }, () => { currentIndex++; renderReview(); });
     }
 
     function renderEmpty() {
@@ -1982,24 +2260,19 @@ const App = (() => {
           </div>
         </div></div>
       `;
-      document.getElementById('srs-restart').addEventListener('click', () => { loadCards(); renderReview(); });
+      celebrateResults(container, correctPct);
+      document.getElementById('srs-restart').addEventListener('click', () => { loadCards(); renderReview(); playEnter(); });
     }
 
     keyHandler = (e) => {
       if (currentView !== 'srs') return;
       if (e.key === ' ' || e.key === 'Spacebar') {
+        // Already handled by a focused card, or meant for a focused button
+        if (e.defaultPrevented || e.target.closest?.('button, a')) return;
+        if (!document.getElementById('srs-card')) return;
         e.preventDefault();
-        const card = document.getElementById('srs-card');
-        if (card) {
-          isFlipped = !isFlipped;
-          card.classList.toggle('flipped');
-          if (!actionsShown) {
-            const btns = document.getElementById('srs-buttons');
-            if (btns) btns.style.visibility = 'visible';
-            actionsShown = true;
-          }
-        }
-      } else if (actionsShown && e.key >= '1' && e.key <= '4') {
+        if (!e.repeat) flipCard();
+      } else if (e.key >= '1' && e.key <= '4') {
         rateSRS(parseInt(e.key) - 1);
       }
     };
@@ -2032,18 +2305,27 @@ const App = (() => {
   function initMobileNav() {
     const toggle = document.getElementById('nav-toggle');
     const navLinks = document.getElementById('nav-links');
-    if (toggle && navLinks) {
-      toggle.addEventListener('click', () => {
-        navLinks.classList.toggle('open');
-        toggle.classList.toggle('open');
-      });
-      navLinks.addEventListener('click', (e) => {
-        if (e.target.closest('.nav-link')) {
-          navLinks.classList.remove('open');
-          toggle.classList.remove('open');
-        }
-      });
+    if (!toggle || !navLinks) return;
+
+    const isOpen = () => navLinks.classList.contains('open');
+
+    function setOpen(open) {
+      navLinks.classList.toggle('open', open);
+      toggle.classList.toggle('open', open);
+      document.documentElement.classList.toggle('nav-open', open);
+      toggle.setAttribute('aria-expanded', open);
+      toggle.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+      if (open) (navLinks.querySelector('.active') || navLinks.querySelector('.nav-link')).focus({ preventScroll: true });
     }
+
+    toggle.addEventListener('click', () => setOpen(!isOpen()));
+    document.getElementById('nav-scrim')?.addEventListener('click', () => setOpen(false));
+    navLinks.addEventListener('click', e => { if (e.target.closest('.nav-link')) setOpen(false); });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && isOpen()) { setOpen(false); toggle.focus(); }
+    });
+    // Leaving the small-screen layout must not leave the page scroll-locked
+    window.matchMedia('(min-width: 1024px)').addEventListener('change', () => setOpen(false));
   }
 
   // ─── Public API ────────────────────────────────────────────

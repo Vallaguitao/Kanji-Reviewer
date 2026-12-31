@@ -5,7 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>漢字マスター — Vocabulary & Kanji Trainer</title>
   <meta name="description" content="Master vocabulary & Kanji with flashcards, quizzes, typing practice, matching games, and spaced repetition. 1000+ Japanese words with progress tracking." />
-  <meta name="theme-color" content="#1a1a2e" />
+  <meta name="theme-color" content="#ede9e3" />
+
+  <!-- Apply the saved theme before first paint, so dark mode never flashes white -->
+  <script>
+    (() => {
+      let saved = null;
+      try { saved = localStorage.getItem('n5vocab_theme'); } catch { /* storage blocked */ }
+      const isDark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.classList.toggle('dark', isDark);
+    })();
+  </script>
 
   <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -16,6 +26,20 @@
   <link rel="stylesheet" href="index.css" />
 </head>
 <body>
+  <!-- Icon set: inherits the text colour, so icons follow the light/dark theme -->
+  <svg width="0" height="0" style="position: absolute" aria-hidden="true" focusable="false">
+    <symbol id="icon-dashboard" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="9.5" rx="1.75"/><rect x="13.5" y="3" width="7.5" height="5.5" rx="1.75"/><rect x="13.5" y="11.5" width="7.5" height="9.5" rx="1.75"/><rect x="3" y="15.5" width="7.5" height="5.5" rx="1.75"/></symbol>
+    <symbol id="icon-flashcards" viewBox="0 0 24 24"><rect x="3" y="7.5" width="11.5" height="13.5" rx="2"/><path d="M8 7.5V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9.5a2 2 0 0 1-2 2h-4.5"/></symbol>
+    <symbol id="icon-quiz" viewBox="0 0 24 24"><path d="M11 6h10M11 12h10M11 18h10M3 6l1.6 1.6L7.5 4.5M3 12l1.6 1.6 2.9-3.1M3 18l1.6 1.6 2.9-3.1"/></symbol>
+    <symbol id="icon-typing" viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="19" height="13" rx="2.25"/><path d="M6.5 10h.01M10.2 10h.01M13.8 10h.01M17.5 10h.01M8 14.5h8"/></symbol>
+    <symbol id="icon-matching" viewBox="0 0 24 24"><rect x="3" y="3" width="8.5" height="8.5" rx="2"/><rect x="12.5" y="12.5" width="8.5" height="8.5" rx="2"/><path d="M15 5h2a2 2 0 0 1 2 2v2M9 19H7a2 2 0 0 1-2-2v-2"/></symbol>
+    <symbol id="icon-srs" viewBox="0 0 24 24"><path d="M20 11A8 8 0 0 0 5.7 6.9L3 9.5M3 4v5.5h5.5M4 13a8 8 0 0 0 14.3 4.1L21 14.5M21 20v-5.5h-5.5"/></symbol>
+    <symbol id="icon-categories" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4.2l2.3 2.6H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="icon-writing" viewBox="0 0 24 24"><path d="M19 3.2a1.9 1.9 0 0 1 1.8 3L13.5 15l-3.9-3.2 7.8-8a2 2 0 0 1 1.6-.6zM9.4 12.2c-2.4.2-3.7 1.6-4 3.7-.2 1.7-.9 2.9-2.4 3.4 3.6 1.9 9.3.9 10-4"/></symbol>
+    <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a6.8 6.8 0 0 0 10.7 10.7z"/></symbol>
+  </svg>
+
   <!-- Sumi-e background decorations (Ink splatters & Drifting fog) -->
   <div class="sumie-bg-container" aria-hidden="true">
     <div class="sumie-fog-1"></div>
@@ -35,55 +59,57 @@
         </a>
       </div>
 
-      <button class="nav-toggle" id="nav-toggle" aria-label="Toggle navigation">
-        <span></span>
-        <span></span>
-        <span></span>
-      </button>
-
       <div class="nav-links" id="nav-links">
         <a href="#/dashboard" class="nav-link active" id="nav-dashboard">
-          <span class="nav-icon">📊</span>
+          <svg class="icon nav-icon" aria-hidden="true"><use href="#icon-dashboard" /></svg>
           <span class="nav-text">Dashboard</span>
         </a>
         <a href="#/flashcards" class="nav-link" id="nav-flashcards">
-          <span class="nav-icon">🃏</span>
+          <svg class="icon nav-icon" aria-hidden="true"><use href="#icon-flashcards" /></svg>
           <span class="nav-text">Flashcards</span>
         </a>
         <a href="#/quiz" class="nav-link" id="nav-quiz">
-          <span class="nav-icon">📝</span>
+          <svg class="icon nav-icon" aria-hidden="true"><use href="#icon-quiz" /></svg>
           <span class="nav-text">Quiz</span>
         </a>
         <a href="#/typing" class="nav-link" id="nav-typing">
-          <span class="nav-icon">⌨️</span>
+          <svg class="icon nav-icon" aria-hidden="true"><use href="#icon-typing" /></svg>
           <span class="nav-text">Typing</span>
         </a>
         <a href="#/matching" class="nav-link" id="nav-matching">
-          <span class="nav-icon">🧩</span>
+          <svg class="icon nav-icon" aria-hidden="true"><use href="#icon-matching" /></svg>
           <span class="nav-text">Matching</span>
         </a>
         <a href="#/kanji" class="nav-link" id="nav-kanji">
-          <span class="nav-icon">漢</span>
+          <span class="icon-glyph nav-icon" aria-hidden="true">漢</span>
           <span class="nav-text">Kanji</span>
         </a>
         <a href="#/srs" class="nav-link" id="nav-srs">
-          <span class="nav-icon">🧠</span>
+          <svg class="icon nav-icon" aria-hidden="true"><use href="#icon-srs" /></svg>
           <span class="nav-text">SRS</span>
         </a>
         <a href="#/categories" class="nav-link" id="nav-categories">
-          <span class="nav-icon">📂</span>
+          <svg class="icon nav-icon" aria-hidden="true"><use href="#icon-categories" /></svg>
           <span class="nav-text">Browse</span>
         </a>
       </div>
 
-      <button id="theme-toggle" class="theme-toggle" aria-label="Toggle Theme" title="Toggle Light/Dark Mode">
-        <span class="theme-toggle-icon">☯</span>
+      <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch theme">
+        <svg class="icon theme-icon theme-icon-sun" aria-hidden="true"><use href="#icon-sun" /></svg>
+        <svg class="icon theme-icon theme-icon-moon" aria-hidden="true"><use href="#icon-moon" /></svg>
+      </button>
+
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="nav-links">
+        <span></span>
+        <span></span>
+        <span></span>
       </button>
     </nav>
+    <div class="nav-scrim" id="nav-scrim" aria-hidden="true"></div>
 
     <!-- Main Content -->
     <main class="main-content">
-      <div id="app-content" class="view view-enter">
+      <div id="app-content" class="view">
         <!-- Views are rendered here by app.js -->
         <div class="loading-state">
           <span class="loading-kanji">読み込み中...</span>
@@ -91,6 +117,9 @@
       </div>
     </main>
   </div>
+
+  <!-- Short status messages (filled by showToast in app.js) -->
+  <div class="toast-container" id="toast-container" role="status" aria-live="polite"></div>
 
   <!-- Scripts (loaded in dependency order) -->
   <script src="vocabulary.js"></script>
