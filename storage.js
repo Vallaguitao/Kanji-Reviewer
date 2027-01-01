@@ -98,15 +98,10 @@ const Storage = (() => {
    * Returns counts: { new, learning, reviewing, mastered, total }
    */
   function getOverallProgress() {
-    const progress = getWordProgress();
-    const totalWords = typeof N5_VOCABULARY !== 'undefined' ? N5_VOCABULARY.length : 0;
-    const counts = { new: 0, learning: 0, reviewing: 0, mastered: 0, total: totalWords };
+    const words = typeof N5_VOCABULARY !== 'undefined' ? N5_VOCABULARY : [];
+    const counts = { new: 0, learning: 0, reviewing: 0, mastered: 0, total: words.length };
 
-    if (totalWords === 0) return counts;
-
-    const seen = new Set(Object.keys(progress).map(Number));
-
-    for (const word of N5_VOCABULARY) {
+    for (const word of words) {
       const level = getWordMasteryLevel(word.id);
       counts[level]++;
     }

@@ -113,7 +113,7 @@ const App = (() => {
       if (themeTransition !== transition) return;
       themeTransition = null;
       root.classList.remove('theme-switching');
-    });
+    }).catch(e => console.warn('Theme switch failed:', e));
   }
 
   // A circle with an uneven edge. `drift` turns the bumps so the edge moves as it grows.
@@ -512,8 +512,8 @@ const App = (() => {
     bindOptions(container, '[data-direction]', d => { state.direction = d.direction; });
     bindOptions(container, '.filter-chip', d => { state.category = d.category; });
     bindOptions(container, '.difficulty-chip', d => { state.difficulty = d.level; });
-    bindOptions(container, '[data-count]', d => { state.sessionSize = parseInt(d.count); });
-    bindOptions(container, '[data-timer]', d => { state.timer = parseInt(d.timer); });
+    bindOptions(container, '[data-count]', d => { state.sessionSize = Number.parseInt(d.count); });
+    bindOptions(container, '[data-timer]', d => { state.timer = Number.parseInt(d.timer); });
   }
 
   function celebrateResults(container, pct) {
@@ -1438,7 +1438,7 @@ const App = (() => {
       document.getElementById('matching-grid').addEventListener('click', e => {
         const cardEl = e.target.closest('.match-card');
         if (!cardEl || locked) return;
-        flipCard(parseInt(cardEl.dataset.index), cardEl);
+        flipCard(Number.parseInt(cardEl.dataset.index), cardEl);
       });
     }
 
@@ -2197,7 +2197,7 @@ const App = (() => {
 
       document.getElementById('srs-card').addEventListener('click', flipCard);
       document.querySelectorAll('.srs-btn').forEach(btn => {
-        btn.addEventListener('click', () => rateSRS(parseInt(btn.dataset.rating)));
+        btn.addEventListener('click', () => rateSRS(Number.parseInt(btn.dataset.rating)));
       });
     }
 
@@ -2273,7 +2273,7 @@ const App = (() => {
         e.preventDefault();
         if (!e.repeat) flipCard();
       } else if (e.key >= '1' && e.key <= '4') {
-        rateSRS(parseInt(e.key) - 1);
+        rateSRS(Number.parseInt(e.key) - 1);
       }
     };
     document.addEventListener('keydown', keyHandler);
